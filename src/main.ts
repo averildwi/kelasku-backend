@@ -10,6 +10,11 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
+  // Behind Nginx/Altare edge: trust one proxy hop so req.ip (and the
+  // Throttler rate limit) uses the real client address, not 127.0.0.1.
+  const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 1);
+  app.set('trust proxy', Number.isFinite(trustProxyHops) ? trustProxyHops : 1);
+
   // ── Injected by @averildwi/nest-common ──
   const allowedOrigins = process.env.FRONTEND_URL
     ? process.env.FRONTEND_URL.split(',')
