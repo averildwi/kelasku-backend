@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { createValidationPipe } from './common/pipes/validation.pipe.config';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
@@ -8,7 +9,7 @@ import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter'
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   // Behind Nginx/Altare edge: trust one proxy hop so req.ip (and the
   // Throttler rate limit) uses the real client address, not 127.0.0.1.
