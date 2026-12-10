@@ -17,11 +17,16 @@ async function bootstrap() {
   app.set('trust proxy', Number.isFinite(trustProxyHops) ? trustProxyHops : 1);
 
   // ── Injected by @averildwi/nest-common ──
-  const allowedOrigins = process.env.FRONTEND_URL
-    ? process.env.FRONTEND_URL.split(',')
-    : '*';
+  // "*" must be reflected per-request: the cors package treats a list as a
+  // literal allow-list, so ["*"] would reject every real origin.
+  const allowedOrigins = (process.env.FRONTEND_URL ?? '*')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const allowAnyOrigin =
+    allowedOrigins.length === 0 || allowedOrigins.includes('*');
   app.enableCors({
-    origin: allowedOrigins,
+    origin: allowAnyOrigin ? true : allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });
   app.useGlobalPipes(createValidationPipe());
