@@ -39,24 +39,31 @@ async function bootstrap() {
     new PrismaExceptionFilter(),
   );
 
-  const config = new DocumentBuilder()
-    .setTitle('KelasKu')
-    .setDescription('API documentation')
-    .setVersion('1.0')
-    .addBearerAuth(
-      {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'JWT',
-        description: 'Enter the JWT token from the login response',
-      },
-      'access-token',
-    )
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('docs', app, document, {
-    swaggerOptions: { persistAuthorization: true },
-  });
+  // Swagger is handy for demos but exposes the whole API surface, so it can
+  // be turned off with SWAGGER_ENABLED=false.
+  const swaggerSetting = (process.env.SWAGGER_ENABLED ?? '').trim().toLowerCase();
+  const swaggerEnabled = swaggerSetting === '' || swaggerSetting === 'true';
+
+  if (swaggerEnabled) {
+    const config = new DocumentBuilder()
+      .setTitle('KelasKu')
+      .setDescription('API documentation')
+      .setVersion('1.0')
+      .addBearerAuth(
+        {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description: 'Enter the JWT token from the login response',
+        },
+        'access-token',
+      )
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('docs', app, document, {
+      swaggerOptions: { persistAuthorization: true },
+    });
+  }
 
   await app.listen(process.env.PORT ?? 3000);
 }

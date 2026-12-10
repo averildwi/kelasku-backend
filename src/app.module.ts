@@ -10,6 +10,7 @@ import { CashTransactionsModule } from './cash-transactions/cash-transactions.mo
 import { ClassroomsModule } from './classrooms/classrooms.module';
 import { DevicesModule } from './devices/devices.module';
 import { AppConfigModule } from './common/config/app-config.module';
+import { HealthModule } from './health/health.module';
 import { HashingModule } from './common/hashing/hashing.module';
 import { MailModule } from './common/mail/mail.module';
 import { NotificationsModule } from './common/notifications/notifications.module';
@@ -31,6 +32,7 @@ import { WhiteboardsModule } from './whiteboards/whiteboards.module';
     NotificationsModule,
     UploadModule,
     PrismaModule,
+    HealthModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     ScheduleModule.forRoot(),
     AuthModule,

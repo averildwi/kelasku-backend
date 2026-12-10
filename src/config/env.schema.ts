@@ -2,6 +2,8 @@ import * as Joi from 'joi';
 
 /** Project env vars, concatenated onto baseEnvSchema by AppConfigModule.forProject(). */
 export const projectEnvSchema = Joi.object({
+  // Set false to hide /docs in any environment.
+  SWAGGER_ENABLED: Joi.boolean().default(true),
   // 'console' prints codes to stdout for local work; it refuses to start in production.
   OTP_SENDER: Joi.string().valid('resend', 'console').default('resend'),
   RESEND_API_KEY: Joi.when('OTP_SENDER', {
