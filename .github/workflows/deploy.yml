@@ -1,0 +1,110 @@
+name: Deploy
+
+on:
+  # Otomatis setiap CI sukses di main. Kalau ingin manual saja, hapus blok ini.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target deploy
+        type: choice
+        default: sandbox
+        options: [sandbox]
+      run_id:
+        description: 'CI run id (kosongkan = run sukses terakhir di main)'
+        required: false
+      migrate:
+        description: Jalankan prisma migrate deploy sebelum restart
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  deploy:
+    name: deploy ${{ inputs.target || 'sandbox' }}
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    environment:
+      name: production
+      url: https://everil-api.go.altare.global
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cek secrets deploy
+        id: guard
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "::notice::DEPLOY_HOST belum diset — deploy dilewati. Isi 4 secrets, lalu jalankan workflow_dispatch."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve CI run
+        id: ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID_EVENT: ${{ github.event.workflow_run.id }}
+          RUN_ID_INPUT: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${RUN_ID_EVENT:-${RUN_ID_INPUT:-}}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].id')
+          fi
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "::error::Tidak ada CI run sukses di main"
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "memakai CI run: $RUN_ID"
+
+      - name: Download artifact
+        id: artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ steps.ci.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf .artifact-dl && mkdir -p .artifact-dl
+          gh run download "$RUN_ID" -n api-dist -D .artifact-dl
+          test -f .artifact-dl/dist-artifact.tgz
+          SHA=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" --jq '.head_sha')
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "commit: $SHA"
+
+      - name: Prepare SSH key
+        if: steps.guard.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+      - name: Deploy
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY_FILE: /home/runner/.ssh/id_deploy
+          TARGET: ${{ inputs.target || 'sandbox' }}
+          SHA: ${{ steps.artifact.outputs.sha }}
+          RUN_MIGRATIONS: ${{ inputs.migrate && '1' || '0' }}
+        run: bash scripts/deploy.sh "$TARGET" "$SHA" .artifact-dl/dist-artifact.tgz

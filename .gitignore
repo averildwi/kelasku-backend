@@ -56,3 +56,12 @@ pids
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 /generated/prisma
+
+# state deploy (dibuat di server, jangan ikut ter-commit)
+/.deploy
+/RELEASE
+
+# artifact build lokal
+/.artifact
+/.artifact-dl
+/dist-artifact.tgz

@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build + test + artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prisma generate
+        # URL dummy: `prisma generate` tidak membuka koneksi database.
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+        run: npx prisma generate
+
+      - name: Build
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+        run: npm run build
+
+      - name: Test
+        run: npm test -- --ci
+
+      - name: Package artifact
+        run: |
+          set -euo pipefail
+          rm -rf .artifact
+          mkdir -p .artifact
+          cp -r dist .artifact/dist
+          cp -r prisma .artifact/prisma
+          cp package.json package-lock.json .artifact/
+          printf '%s\n' "$GITHUB_SHA" > .artifact/RELEASE
+          tar -czf dist-artifact.tgz -C .artifact .
+          echo "artifact : $GITHUB_SHA"
+          echo "size     : $(du -h dist-artifact.tgz | cut -f1)"
+          echo "sha256   : $(sha256sum dist-artifact.tgz | cut -d' ' -f1)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-dist
+          path: dist-artifact.tgz
+          if-no-files-found: error
+          retention-days: 7
