@@ -14,6 +14,21 @@ server                 ekstrak → [npm ci kalau lock berubah] → [migrate]
 
 Prinsipnya: **build sekali di CI, server hanya memasang hasilnya.** Server tidak pernah menjalankan `nest build`.
 
+## 0. Domain
+
+| Domain | Peran | Status |
+|---|---|---|
+| `kelasku.averildwi.cv` | **utama** (custom domain Altare → port 26904) | aktif, cert s/d 13 Mar 2027 |
+| `everil-api.go.altare.global` | cadangan / rollback | aktif |
+| `kelas-ku.averil.tech` | alias kedua (opsional) | belum didaftarkan |
+
+Catatan yang mudah bikin rusak:
+
+- Record `_cf-custom-hostname.kelasku.averildwi.cv` (TXT) **jangan dihapus** — itu validasi Cloudflare for SaaS yang dipakai Altare untuk menerbitkan/memperpanjang sertifikat. Altare hanya menampilkan CNAME di UI, tapi TXT-nya tetap wajib ada.
+- CNAME harus **DNS only / grey cloud**, jangan diproksikan lagi (edge Altare sudah di belakang Cloudflare).
+- Nginx tidak perlu diubah untuk domain baru: routing memakai `map $http_x_forwarded_host`, dan edge menulis domain asli di sana.
+- HTTP belum di-redirect ke HTTPS. Untuk API tidak fatal; aktifkan "Always use HTTPS" di pengaturan domain kalau ingin rapat.
+
 ## 1. Secrets yang harus diisi
 
 GitHub → repo → **Settings → Secrets and variables → Actions → New repository secret**:

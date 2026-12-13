@@ -39,7 +39,7 @@ jobs:
 
     environment:
       name: production
-      url: https://everil-api.go.altare.global
+      url: https://kelasku.averildwi.cv
 
     steps:
       - uses: actions/checkout@v4
