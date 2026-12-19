@@ -15,6 +15,8 @@ describe('AuthService', () => {
   let service: AuthService;
   let prisma: {
     user: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
+    deviceToken: { deleteMany: jest.Mock };
+    $transaction: jest.Mock;
   };
   let tx: { user: { update: jest.Mock } };
   let otp: { issue: jest.Mock; consume: jest.Mock };
@@ -29,6 +31,8 @@ describe('AuthService', () => {
   beforeEach(async () => {
     prisma = {
       user: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+      deviceToken: { deleteMany: jest.fn() },
+      $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
     };
     tx = { user: { update: jest.fn().mockResolvedValue({ id: 'u1' }) } };
     otp = {
@@ -265,8 +269,9 @@ describe('AuthService', () => {
   });
 
   describe('AuthService.logoutAll', () => {
-    it('bumps tokenVersion so every token dies', async () => {
+    it('bumps tokenVersion and removes registered device tokens in one transaction', async () => {
       prisma.user.update.mockResolvedValue({ id: 'u1' });
+      prisma.deviceToken.deleteMany.mockResolvedValue({ count: 2 });
 
       await service.logoutAll('u1');
 
@@ -275,21 +280,131 @@ describe('AuthService', () => {
         data: { tokenVersion: { increment: 1 } },
         select: { id: true },
       });
+      expect(prisma.deviceToken.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u1' },
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('AuthService.me', () => {
-    it('returns the profile without passwordHash or tokenVersion', async () => {
-      const profile = {
-        id: 'u1',
-        email: 'a@x.com',
-        globalRole: 'MURID',
-        emailVerifiedAt: new Date(),
-        createdAt: new Date(),
-      };
-      prisma.user.findUnique.mockResolvedValue(profile);
+    const baseUser = {
+      id: 'u1',
+      name: 'Sari',
+      email: 'a@x.com',
+      globalRole: 'MURID',
+      avatarUrl: null,
+      emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+      createdAt: new Date('2026-01-02T00:00:00.000Z'),
+    };
 
-      await expect(service.me('u1')).resolves.toEqual(profile);
+    it('returns a WALI_KELAS profile with owned classes and active member counts', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        globalRole: 'WALI_KELAS',
+        ownedClassrooms: [
+          { id: 'c1', name: '10A', _count: { members: 3 } },
+          { id: 'c2', name: '10B', _count: { members: 0 } },
+        ],
+        memberships: [],
+      });
+
+      await expect(service.me('u1')).resolves.toEqual({
+        ...baseUser,
+        globalRole: 'WALI_KELAS',
+        needsOnboarding: false,
+        activeClass: null,
+        classes: [
+          { id: 'c1', name: '10A', memberCount: 3 },
+          { id: 'c2', name: '10B', memberCount: 0 },
+        ],
+      });
+
+      const [{ select }] = prisma.user.findUnique.mock.calls[0] as [
+        {
+          select: {
+            ownedClassrooms: {
+              select: { _count: { select: { members: { where: unknown } } } };
+            };
+          };
+        },
+      ];
+      expect(select.ownedClassrooms.select._count.select.members.where).toEqual(
+        {
+          isActive: true,
+        },
+      );
+    });
+
+    it('marks a WALI_KELAS with no classes as needing onboarding', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        globalRole: 'WALI_KELAS',
+        ownedClassrooms: [],
+        memberships: [],
+      });
+
+      await expect(service.me('u1')).resolves.toEqual({
+        ...baseUser,
+        globalRole: 'WALI_KELAS',
+        needsOnboarding: true,
+        activeClass: null,
+        classes: [],
+      });
+    });
+
+    it('returns a MURID profile with the active membership as activeClass', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        ownedClassrooms: [],
+        memberships: [
+          {
+            id: 'm1',
+            role: 'KETUA',
+            classroom: { id: 'c1', name: '10A' },
+          },
+        ],
+      });
+
+      await expect(service.me('u1')).resolves.toEqual({
+        ...baseUser,
+        needsOnboarding: false,
+        activeClass: {
+          id: 'c1',
+          memberId: 'm1',
+          name: '10A',
+          classRole: 'KETUA',
+        },
+        classes: [],
+      });
+
+      const [{ select }] = prisma.user.findUnique.mock.calls[0] as [
+        {
+          select: {
+            memberships: {
+              where: unknown;
+              select: { id: boolean };
+            };
+          };
+        },
+      ];
+      expect(select.memberships.where).toEqual({ isActive: true });
+      expect(select.memberships.select.id).toBe(true);
+    });
+
+    it('marks a MURID without an active membership as needing onboarding', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        ...baseUser,
+        ownedClassrooms: [],
+        memberships: [],
+      });
+
+      await expect(service.me('u1')).resolves.toEqual({
+        ...baseUser,
+        needsOnboarding: true,
+        activeClass: null,
+        classes: [],
+      });
     });
 
     it('throws UnauthorizedException when the user is gone', async () => {

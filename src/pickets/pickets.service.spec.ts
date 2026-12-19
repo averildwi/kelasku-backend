@@ -345,6 +345,12 @@ describe('PicketsService', () => {
           refId: 'pg1',
           classId: 'c1',
           userIds: ['u1', 'u2'],
+          data: {
+            classId: 'c1',
+            refId: 'pg1',
+            groupId: 'pg1',
+            dayOfWeek: 2,
+          },
         }),
       );
     });

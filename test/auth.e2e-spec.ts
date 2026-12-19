@@ -225,17 +225,25 @@ describe('Auth (e2e, real database)', () => {
     ]);
   });
 
-  it('/auth/me never returns passwordHash or tokenVersion', async () => {
+  it('/auth/me returns the documented profile context and never passwordHash or tokenVersion', async () => {
     const { token } = await registerVerified();
     const res = await me(token).expect(200);
     const data = (res.body as { data: Record<string, unknown> }).data;
     expect(Object.keys(data).sort()).toEqual([
+      'activeClass',
+      'avatarUrl',
+      'classes',
       'createdAt',
       'email',
       'emailVerifiedAt',
       'globalRole',
       'id',
+      'name',
+      'needsOnboarding',
     ]);
+    expect(data.activeClass).toBeNull();
+    expect(data.classes).toEqual([]);
+    expect(data.needsOnboarding).toBe(true);
   });
 
   it('OTP on PostgreSQL: 20 parallel wrong guesses spend exactly MAX attempts; a correct code is consumed once', async () => {

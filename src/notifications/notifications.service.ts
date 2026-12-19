@@ -43,6 +43,16 @@ export class NotificationsService {
     return paginate(data, total, page, limit);
   }
 
+  /** F-NOTIF-1: one inbox item; only its recipient can read it. */
+  async findOne(userId: string, notificationId: string) {
+    const notification = await this.prisma.notification.findFirst({
+      where: { id: notificationId, userId },
+      select: notificationSelect,
+    });
+    if (!notification) throw new NotFoundException('Notification not found');
+    return notification;
+  }
+
   async unreadCount(userId: string) {
     const count = await this.prisma.notification.count({
       where: { userId, readAt: null },

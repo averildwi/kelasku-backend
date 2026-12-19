@@ -41,7 +41,9 @@ async function bootstrap() {
 
   // Swagger is handy for demos but exposes the whole API surface, so it can
   // be turned off with SWAGGER_ENABLED=false.
-  const swaggerSetting = (process.env.SWAGGER_ENABLED ?? '').trim().toLowerCase();
+  const swaggerSetting = (process.env.SWAGGER_ENABLED ?? '')
+    .trim()
+    .toLowerCase();
   const swaggerEnabled = swaggerSetting === '' || swaggerSetting === 'true';
 
   if (swaggerEnabled) {

@@ -253,6 +253,67 @@ describe('CashTransactionsService', () => {
     });
   });
 
+  describe('CashTransactionsService.findOne', () => {
+    it('returns one transaction scoped to the class for the homeroom teacher', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.cashTransaction.findFirst.mockResolvedValue(transactionRow());
+
+      await expect(service.findOne('c1', 't1', 'w1')).resolves.toEqual(
+        transactionRow(),
+      );
+
+      expect(prisma.cashTransaction.findFirst).toHaveBeenCalledWith({
+        where: { id: 't1', classId: 'c1' },
+        select: cashTransactionSelect,
+      });
+    });
+
+    it('returns a voided transaction to an ACTIVE member', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [{ id: 'm1' }],
+      });
+      prisma.cashTransaction.findFirst.mockResolvedValue(
+        transactionRow({
+          voidedAt: new Date('2026-02-01T00:00:00.000Z'),
+          voidReason: 'wrong amount',
+        }),
+      );
+
+      await expect(service.findOne('c1', 't1', 'u1')).resolves.toMatchObject({
+        id: 't1',
+        voidReason: 'wrong amount',
+      });
+    });
+
+    it('throws NotFoundException when the transaction is not in this class', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.cashTransaction.findFirst.mockResolvedValue(null);
+
+      await expect(service.findOne('c1', 't9', 'w1')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('throws ForbiddenException for a non-member and reads no transaction', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+
+      await expect(service.findOne('c1', 't1', 'u9')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(prisma.cashTransaction.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
   describe('CashTransactionsService.create', () => {
     it('records a transaction with a proof image for the treasurer', async () => {
       prisma.classroom.findUnique.mockResolvedValue({

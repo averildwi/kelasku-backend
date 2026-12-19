@@ -1,6 +1,7 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { ClassRole } from '../../generated/prisma/client';
+import { ClassRole, NotificationType } from '../../generated/prisma/client';
+import { PushSenderService } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   announcementSelect,
@@ -43,8 +44,11 @@ function announcementRow(
   };
 }
 
+const flushAsync = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 describe('AnnouncementsService', () => {
   let service: AnnouncementsService;
+  let push: { send: jest.Mock };
   let prisma: {
     classroom: { findUnique: jest.Mock };
     announcement: {
@@ -73,11 +77,14 @@ describe('AnnouncementsService', () => {
       classMember: { findMany: jest.fn() },
       $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
     };
+    prisma.classMember.findMany.mockResolvedValue([]);
+    push = { send: jest.fn().mockResolvedValue(undefined) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         AnnouncementsService,
         { provide: PrismaService, useValue: prisma },
+        { provide: PushSenderService, useValue: push },
       ],
     }).compile();
 
@@ -166,6 +173,84 @@ describe('AnnouncementsService', () => {
         service.create('c1', 'w1', { title: 'T', content: 'C' }),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(prisma.announcement.create).not.toHaveBeenCalled();
+    });
+
+    it('notifies other active members once with the ANNOUNCEMENT_NEW payload', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.announcement.create.mockResolvedValue(announcementRow());
+      prisma.classMember.findMany.mockResolvedValue([
+        { userId: 'u2' },
+        { userId: 'u3' },
+        { userId: 'u2' },
+      ]);
+
+      await service.create('c1', 'w1', {
+        title: 'Meeting moved',
+        content: 'It is now on Friday',
+      });
+      await flushAsync();
+
+      expect(prisma.classMember.findMany).toHaveBeenCalledWith({
+        where: { classId: 'c1', isActive: true, userId: { not: 'w1' } },
+        select: { userId: true },
+      });
+      expect(push.send).toHaveBeenCalledTimes(1);
+      expect(push.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: NotificationType.ANNOUNCEMENT_NEW,
+          refId: 'a1',
+          classId: 'c1',
+          data: { classId: 'c1', refId: 'a1' },
+          userIds: ['u2', 'u3'],
+        }),
+      );
+    });
+
+    it('skips the push when there are no other active members', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.announcement.create.mockResolvedValue(announcementRow());
+      prisma.classMember.findMany.mockResolvedValue([]);
+
+      await service.create('c1', 'w1', { title: 'T', content: 'C' });
+      await flushAsync();
+
+      expect(push.send).not.toHaveBeenCalled();
+    });
+
+    it('still returns the created announcement when recipient lookup or push fails', async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.announcement.create.mockResolvedValue(announcementRow());
+      prisma.classMember.findMany.mockRejectedValueOnce(
+        new Error('lookup down'),
+      );
+
+      await expect(
+        service.create('c1', 'w1', { title: 'T', content: 'C' }),
+      ).resolves.toMatchObject({ id: 'a1' });
+      await flushAsync();
+      expect(push.send).not.toHaveBeenCalled();
+
+      prisma.classMember.findMany.mockResolvedValueOnce([{ userId: 'u2' }]);
+      push.send.mockRejectedValueOnce(new Error('push down'));
+
+      await expect(
+        service.create('c1', 'w1', { title: 'T', content: 'C' }),
+      ).resolves.toMatchObject({ id: 'a1' });
+      await flushAsync();
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
     });
   });
 

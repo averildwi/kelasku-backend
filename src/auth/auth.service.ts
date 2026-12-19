@@ -39,6 +39,29 @@ export const profileSelect = {
   createdAt: true,
 } satisfies Prisma.UserSelect;
 
+const meSelect = {
+  ...profileSelect,
+  name: true,
+  avatarUrl: true,
+  ownedClassrooms: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      name: true,
+      _count: { select: { members: { where: { isActive: true } } } },
+    },
+  },
+  memberships: {
+    where: { isActive: true },
+    take: 1,
+    select: {
+      id: true,
+      role: true,
+      classroom: { select: { id: true, name: true } },
+    },
+  },
+} satisfies Prisma.UserSelect;
+
 @Injectable()
 export class AuthService implements OnModuleInit {
   // Unknown emails are checked against this, so they cost the same scrypt run.
@@ -198,21 +221,67 @@ export class AuthService implements OnModuleInit {
     return { accessToken: await this.signToken(updated) };
   }
 
+  /**
+   * Ends every session and drops the user's FCM device tokens, so a logged-out
+   * device stops receiving pushes. Both changes commit in one transaction.
+   */
   async logoutAll(userId: string): Promise<void> {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { tokenVersion: { increment: 1 } },
-      select: { id: true },
-    });
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { tokenVersion: { increment: 1 } },
+        select: { id: true },
+      }),
+      this.prisma.deviceToken.deleteMany({ where: { userId } }),
+    ]);
   }
 
   async me(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: profileSelect,
+      select: meSelect,
     });
     if (!user) throw new UnauthorizedException();
-    return user;
+
+    const profile = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      globalRole: user.globalRole,
+      avatarUrl: user.avatarUrl,
+      emailVerifiedAt: user.emailVerifiedAt,
+      createdAt: user.createdAt,
+    };
+
+    if (user.globalRole === 'WALI_KELAS') {
+      const classes = user.ownedClassrooms.map((classroom) => ({
+        id: classroom.id,
+        name: classroom.name,
+        memberCount: classroom._count.members,
+      }));
+      return {
+        ...profile,
+        needsOnboarding: classes.length === 0,
+        activeClass: null,
+        classes,
+      };
+    }
+
+    const membership = user.memberships[0];
+    const activeClass = membership
+      ? {
+          id: membership.classroom.id,
+          memberId: membership.id,
+          name: membership.classroom.name,
+          classRole: membership.role,
+        }
+      : null;
+    return {
+      ...profile,
+      needsOnboarding: activeClass === null,
+      activeClass,
+      classes: [],
+    };
   }
 
   private signToken(user: {

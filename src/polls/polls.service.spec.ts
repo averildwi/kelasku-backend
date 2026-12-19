@@ -2,9 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { ClassRole } from '../../generated/prisma/client';
+import { ClassRole, NotificationType } from '../../generated/prisma/client';
+import { PushSenderService } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { QueryPollDto } from './dto/query-poll.dto';
 import { PollsService, pollResultsSelect } from './polls.service';
@@ -71,11 +73,15 @@ function pollLite(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const flushAsync = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 describe('PollsService', () => {
   let service: PollsService;
+  let push: { send: jest.Mock };
   let tx: { pollVote: { deleteMany: jest.Mock; createMany: jest.Mock } };
   let prisma: {
     classroom: { findUnique: jest.Mock };
+    classMember: { findMany: jest.Mock };
     poll: {
       create: jest.Mock;
       findFirst: jest.Mock;
@@ -107,6 +113,7 @@ describe('PollsService', () => {
     tx = { pollVote: { deleteMany: jest.fn(), createMany: jest.fn() } };
     prisma = {
       classroom: { findUnique: jest.fn() },
+      classMember: { findMany: jest.fn() },
       poll: {
         create: jest.fn(),
         findFirst: jest.fn(),
@@ -121,9 +128,15 @@ describe('PollsService', () => {
         ) => (typeof arg === 'function' ? arg(tx) : Promise.all(arg)),
       ),
     };
+    prisma.classMember.findMany.mockResolvedValue([]);
+    push = { send: jest.fn().mockResolvedValue(undefined) };
 
     const moduleRef = await Test.createTestingModule({
-      providers: [PollsService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        PollsService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: PushSenderService, useValue: push },
+      ],
     }).compile();
 
     service = moduleRef.get(PollsService);
@@ -196,6 +209,112 @@ describe('PollsService', () => {
         service.create('c1', 'u2', { question: 'Where?', options: ['A', 'B'] }),
       ).rejects.toBeInstanceOf(ForbiddenException);
       expect(prisma.poll.create).not.toHaveBeenCalled();
+    });
+
+    it('notifies other active members once with the POLL_NEW payload', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [{ role: ClassRole.KETUA }],
+      });
+      prisma.poll.create.mockResolvedValue(
+        resultsRow({
+          votes: [],
+          creatorId: 'm1',
+          creator: { id: 'm1', name: 'Ketua', avatarUrl: null },
+          options: [
+            { id: 'o1', label: 'A', position: 0, _count: { votes: 0 } },
+            { id: 'o2', label: 'B', position: 1, _count: { votes: 0 } },
+          ],
+        }),
+      );
+      prisma.classMember.findMany.mockResolvedValue([
+        { userId: 'u2' },
+        { userId: 'u3' },
+        { userId: 'u2' },
+      ]);
+
+      await service.create('c1', 'm1', {
+        question: 'Where?',
+        options: ['A', 'B'],
+      });
+      await flushAsync();
+
+      expect(prisma.classMember.findMany).toHaveBeenCalledWith({
+        where: { classId: 'c1', isActive: true, userId: { not: 'm1' } },
+        select: { userId: true },
+      });
+      expect(push.send).toHaveBeenCalledTimes(1);
+      expect(push.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: NotificationType.POLL_NEW,
+          refId: 'p1',
+          classId: 'c1',
+          data: { classId: 'c1', refId: 'p1' },
+          userIds: ['u2', 'u3'],
+        }),
+      );
+    });
+
+    it('skips the push for an empty class', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.poll.create.mockResolvedValue(
+        resultsRow({
+          votes: [],
+          options: [
+            { id: 'o1', label: 'A', position: 0, _count: { votes: 0 } },
+            { id: 'o2', label: 'B', position: 1, _count: { votes: 0 } },
+          ],
+        }),
+      );
+
+      await service.create('c1', 'w1', {
+        question: 'Where?',
+        options: ['A', 'B'],
+      });
+      await flushAsync();
+
+      expect(push.send).not.toHaveBeenCalled();
+    });
+
+    it('still returns the created poll when recipient lookup or push fails', async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      prisma.classroom.findUnique.mockResolvedValue({
+        homeroomTeacherId: 'w1',
+        members: [],
+      });
+      prisma.poll.create.mockResolvedValue(
+        resultsRow({
+          votes: [],
+          options: [
+            { id: 'o1', label: 'A', position: 0, _count: { votes: 0 } },
+            { id: 'o2', label: 'B', position: 1, _count: { votes: 0 } },
+          ],
+        }),
+      );
+      prisma.classMember.findMany.mockRejectedValueOnce(
+        new Error('lookup down'),
+      );
+
+      await expect(
+        service.create('c1', 'w1', { question: 'Where?', options: ['A', 'B'] }),
+      ).resolves.toMatchObject({ id: 'p1' });
+      await flushAsync();
+      expect(push.send).not.toHaveBeenCalled();
+
+      prisma.classMember.findMany.mockResolvedValueOnce([{ userId: 'u2' }]);
+      push.send.mockRejectedValueOnce(new Error('push down'));
+
+      await expect(
+        service.create('c1', 'w1', { question: 'Where?', options: ['A', 'B'] }),
+      ).resolves.toMatchObject({ id: 'p1' });
+      await flushAsync();
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
     });
   });
 

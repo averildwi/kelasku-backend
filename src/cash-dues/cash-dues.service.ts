@@ -2,18 +2,23 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
   CashType,
   ClassRole,
+  NotificationType,
   PaymentStatus,
   Prisma,
 } from '../../generated/prisma/client';
 import { paginate } from '../common/helpers/paginate.helper';
+import { PushSenderService } from '../common/notifications/push-sender.service';
+import type { PushMessage } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCashDueDto } from './dto/create-due.dto';
 import { QueryCashDueDto } from './dto/query-due.dto';
+import { QueryDuePaymentDto } from './dto/query-due-payment.dto';
 
 const CLASS_NOT_FOUND = 'Classroom not found';
 const DUE_NOT_FOUND = 'Cash due not found';
@@ -128,18 +133,25 @@ function toPaymentEntry(
 
 @Injectable()
 export class CashDuesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(CashDuesService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly push: PushSenderService,
+  ) {}
 
   /**
    * F-CASH-2: creates the due and snapshots one UNPAID row per currently-active
    * member in one transaction, so a due never exists without its payers.
+   * CASH_DUE_NEW goes to every other active member after the transaction, never
+   * blocking or failing the create response.
    */
   async create(classId: string, userId: string, dto: CreateCashDueDto) {
     await this.assertBendahara(classId, userId);
 
     const dueDate = dto.dueDate ? parseDateOnly(dto.dueDate) : null;
-    return this.prisma.$transaction(async (tx) => {
-      const due = await tx.cashDue.create({
+    const { due, recipientIds } = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.cashDue.create({
         data: {
           classId,
           title: dto.title,
@@ -152,19 +164,42 @@ export class CashDuesService {
 
       const members = await tx.classMember.findMany({
         where: { classId, isActive: true },
-        select: { id: true },
+        select: { id: true, userId: true },
       });
       if (members.length > 0) {
         await tx.cashDuePayment.createMany({
           data: members.map((member) => ({
-            dueId: due.id,
+            dueId: created.id,
             memberId: member.id,
             status: PaymentStatus.UNPAID,
           })),
         });
       }
-      return { ...due, memberCount: members.length };
+      const userIds = [
+        ...new Set(
+          members
+            .map((member) => member.userId)
+            .filter((memberUserId) => memberUserId !== userId),
+        ),
+      ];
+      return {
+        due: { ...created, memberCount: members.length },
+        recipientIds: userIds,
+      };
     });
+
+    if (recipientIds.length > 0) {
+      this.queuePush({
+        type: NotificationType.CASH_DUE_NEW,
+        refId: due.id,
+        classId,
+        title: 'New class fund due',
+        body: `${due.title}: Rp${due.amount}`,
+        data: { classId, refId: due.id },
+        userIds: recipientIds,
+      });
+    }
+    return due;
   }
 
   /** F-CASH-2: newest due first, each with its paid/unpaid snapshot counts. */
@@ -206,20 +241,50 @@ export class CashDuesService {
     return paginate(data, total, page, limit);
   }
 
-  /** F-CASH-2: per-member payments; late joiners appear as computed UNPAID. */
+  /** F-CASH-2: due header with paid/unpaid counts (payment rows are paginated). */
   async findOne(classId: string, dueId: string, userId: string) {
     await this.assertClassAccess(classId, userId);
+    const due = await this.loadDue(classId, dueId);
 
-    const due = await this.prisma.cashDue.findFirst({
-      where: { id: dueId, classId },
-      select: cashDueSelect,
-    });
-    if (!due) throw new NotFoundException(DUE_NOT_FOUND);
+    const [paidCount, activeCount, inactivePayments] =
+      await this.prisma.$transaction([
+        this.prisma.cashDuePayment.count({
+          where: { dueId, status: PaymentStatus.PAID },
+        }),
+        this.prisma.classMember.count({
+          where: { classId, isActive: true },
+        }),
+        this.prisma.cashDuePayment.count({
+          where: { dueId, member: { isActive: false } },
+        }),
+      ]);
+    return {
+      ...due,
+      paidCount,
+      unpaidCount: activeCount + inactivePayments - paidCount,
+    };
+  }
+
+  /**
+   * F-CASH-2: one page of per-member payments; late joiners appear as computed
+   * UNPAID, and inactive members keep their historical rows. The union of
+   * active members and historical rows is small (maxStudents <= 1000), so the
+   * page is sliced in memory while the response itself stays bounded.
+   */
+  async listPayments(
+    classId: string,
+    dueId: string,
+    userId: string,
+    query: QueryDuePaymentDto,
+  ) {
+    await this.assertClassAccess(classId, userId);
+    await this.loadDue(classId, dueId);
 
     const [payments, members] = await this.prisma.$transaction([
       this.prisma.cashDuePayment.findMany({
         where: { dueId },
         select: cashDuePaymentDetailSelect,
+        orderBy: { createdAt: 'asc' },
       }),
       this.prisma.classMember.findMany({
         where: { classId, isActive: true },
@@ -229,6 +294,7 @@ export class CashDuesService {
           role: true,
           user: { select: { id: true, name: true, avatarUrl: true } },
         },
+        orderBy: { joinedAt: 'asc' },
       }),
     ]);
 
@@ -256,13 +322,15 @@ export class CashDuesService {
       }
     }
 
-    return {
-      ...due,
-      paidCount: entries.filter((e) => e.status === PaymentStatus.PAID).length,
-      unpaidCount: entries.filter((e) => e.status === PaymentStatus.UNPAID)
-        .length,
-      payments: entries,
-    };
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const start = query.skip;
+    return paginate(
+      entries.slice(start, start + limit),
+      entries.length,
+      page,
+      limit,
+    );
   }
 
   /** F-CASH-2: only before a payment exists (a paid due keeps the ledger). */
@@ -460,6 +528,16 @@ export class CashDuesService {
     };
   }
 
+  /** Loads a due in this class or throws 404. */
+  private async loadDue(classId: string, dueId: string) {
+    const due = await this.prisma.cashDue.findFirst({
+      where: { id: dueId, classId },
+      select: cashDueSelect,
+    });
+    if (!due) throw new NotFoundException(DUE_NOT_FOUND);
+    return due;
+  }
+
   private async loadMember(
     classId: string,
     memberId: string,
@@ -473,6 +551,14 @@ export class CashDuesService {
         isActive: true,
         user: { select: { id: true, name: true, avatarUrl: true } },
       },
+    });
+  }
+
+  /** Fire-and-forget: push failures are logged and never reach the caller. */
+  private queuePush(message: PushMessage): void {
+    void this.push.send(message).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Failed to queue ${message.type} push: ${reason}`);
     });
   }
 

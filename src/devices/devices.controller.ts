@@ -33,8 +33,7 @@ export class DevicesController {
     @CurrentUser('id') userId: string,
     @Body() dto: RegisterDeviceDto,
   ) {
-    await this.devicesService.register(userId, dto);
-    return new MessageResponse(null, 'Device registered');
+    return this.devicesService.register(userId, dto);
   }
 
   @Delete(':deviceId')

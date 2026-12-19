@@ -326,4 +326,40 @@ describe('ClassroomsService', () => {
       expect(result.code).toMatch(CLASS_CODE_PATTERN);
     });
   });
+
+  describe('ClassroomsService.getCode', () => {
+    it('returns the current code for the homeroom teacher', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        code: 'ABCD23',
+        homeroomTeacherId: 'w1',
+      });
+
+      await expect(service.getCode('c1', 'w1')).resolves.toEqual({
+        code: 'ABCD23',
+      });
+      expect(prisma.classroom.findUnique).toHaveBeenCalledWith({
+        where: { id: 'c1' },
+        select: { code: true, homeroomTeacherId: true },
+      });
+    });
+
+    it('throws ForbiddenException for a WALI_KELAS who is not the homeroom teacher', async () => {
+      prisma.classroom.findUnique.mockResolvedValue({
+        code: 'ABCD23',
+        homeroomTeacherId: 'w1',
+      });
+
+      await expect(service.getCode('c1', 'w2')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('throws NotFoundException when the classroom does not exist', async () => {
+      prisma.classroom.findUnique.mockResolvedValue(null);
+
+      await expect(service.getCode('c9', 'w1')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
 });
