@@ -23,9 +23,8 @@ export class HealthController {
 
   @Get()
   @ApiOperation({
-    summary: 'Cek status API dan koneksi database',
-    description:
-      'Mengembalikan 200 jika database terjangkau, 503 jika tidak.',
+    summary: '[PUBLIC] Cek status API dan koneksi database',
+    description: 'Mengembalikan 200 jika database terjangkau, 503 jika tidak.',
   })
   async check(
     @Res({ passthrough: true }) res: Response,
