@@ -24,6 +24,7 @@ import {
 import { CashDuesService } from './cash-dues.service';
 import { CreateCashDueDto } from './dto/create-due.dto';
 import { QueryCashDueDto } from './dto/query-due.dto';
+import { QueryDuePaymentDto } from './dto/query-due-payment.dto';
 
 const CREATE_THROTTLE = { default: { limit: 6, ttl: 60_000 } };
 
@@ -70,7 +71,7 @@ export class CashDuesController {
   @ApiOperation({
     summary: '[WALI_KELAS/MURID] Get a cash due',
     description:
-      'Per-member payments; an active member without a snapshot row appears as computed UNPAID. Allowed for the homeroom teacher or an ACTIVE member (checked in the service).',
+      'Due header with paid/unpaid counts; payment rows are paginated at /dues/:dueId/payments. Allowed for the homeroom teacher or an ACTIVE member (checked in the service).',
   })
   findOne(
     @Param('classId', ParseUUIDPipe) classId: string,
@@ -78,6 +79,27 @@ export class CashDuesController {
     @CurrentUser('id') userId: string,
   ) {
     return this.cashDuesService.findOne(classId, dueId, userId);
+  }
+
+  @Get('dues/:dueId/payments')
+  @ApiOperation({
+    summary: '[WALI_KELAS/MURID] List cash due payments',
+    description:
+      'Paginated per-member payment rows; an active member without a snapshot row appears as computed UNPAID, and inactive members keep their historical rows. Allowed for the homeroom teacher or an ACTIVE member (checked in the service).',
+  })
+  async listPayments(
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('dueId', ParseUUIDPipe) dueId: string,
+    @Query() query: QueryDuePaymentDto,
+    @CurrentUser('id') userId: string,
+  ) {
+    const result = await this.cashDuesService.listPayments(
+      classId,
+      dueId,
+      userId,
+      query,
+    );
+    return new Paginated(result.data, result.meta);
   }
 
   @Delete('dues/:dueId')
