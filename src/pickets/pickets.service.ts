@@ -199,7 +199,12 @@ export class PicketsService {
           title: 'Picket duty tomorrow',
           body: `You are on picket duty tomorrow in ${group.classroom.name}`,
           userIds: [...new Set(group.seats.map((seat) => seat.member.userId))],
-          data: { classId: group.classId, groupId: group.id, dayOfWeek },
+          data: {
+            classId: group.classId,
+            refId: group.id,
+            groupId: group.id,
+            dayOfWeek,
+          },
         }),
       ),
     );

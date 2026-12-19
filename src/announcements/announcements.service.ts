@@ -1,10 +1,16 @@
 import {
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { ClassRole, Prisma } from '../../generated/prisma/client';
+import {
+  ClassRole,
+  NotificationType,
+  Prisma,
+} from '../../generated/prisma/client';
 import { paginate } from '../common/helpers/paginate.helper';
+import { PushSenderService } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAnnouncementDto } from './dto/create-announcement.dto';
 import { QueryAnnouncementDto } from './dto/query-announcement.dto';
@@ -50,12 +56,21 @@ function toAnnouncementDetail<
 
 @Injectable()
 export class AnnouncementsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(AnnouncementsService.name);
 
-  /** F-ANN-1: the author must be the homeroom teacher or an active KETUA. */
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly push: PushSenderService,
+  ) {}
+
+  /**
+   * F-ANN-1: the author must be the homeroom teacher or an active KETUA.
+   * ANNOUNCEMENT_NEW goes to every other active member and is queued without
+   * blocking or failing the create response.
+   */
   async create(classId: string, userId: string, dto: CreateAnnouncementDto) {
     await this.assertCanManage(classId, userId);
-    return this.prisma.announcement.create({
+    const announcement = await this.prisma.announcement.create({
       data: {
         classId,
         authorId: userId,
@@ -65,6 +80,9 @@ export class AnnouncementsService {
       },
       select: announcementSelect,
     });
+
+    this.notifyNewAnnouncement(classId, userId, announcement);
+    return announcement;
   }
 
   /** F-ANN-1: pinned first, then newest; each item carries `isRead`. */
@@ -280,6 +298,45 @@ export class AnnouncementsService {
     if (classroom.homeroomTeacherId === userId) return;
     if (classroom.members[0]?.role === ClassRole.KETUA) return;
     throw new ForbiddenException(MANAGE_FORBIDDEN);
+  }
+
+  /**
+   * F-ANN-1: notifies every other active member without blocking or failing
+   * the create response. Recipient lookup and push failures are only logged.
+   */
+  private notifyNewAnnouncement(
+    classId: string,
+    authorId: string,
+    announcement: { id: string; title: string; author: { name: string } },
+  ): void {
+    void this.pushNewAnnouncement(classId, authorId, announcement).catch(
+      (error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Failed to queue ANNOUNCEMENT_NEW push: ${reason}`);
+      },
+    );
+  }
+
+  private async pushNewAnnouncement(
+    classId: string,
+    authorId: string,
+    announcement: { id: string; title: string; author: { name: string } },
+  ): Promise<void> {
+    const members = await this.prisma.classMember.findMany({
+      where: { classId, isActive: true, userId: { not: authorId } },
+      select: { userId: true },
+    });
+    const userIds = [...new Set(members.map((member) => member.userId))];
+    if (userIds.length === 0) return;
+    await this.push.send({
+      type: NotificationType.ANNOUNCEMENT_NEW,
+      refId: announcement.id,
+      classId,
+      title: 'New announcement',
+      body: `${announcement.author.name}: ${announcement.title}`,
+      data: { classId, refId: announcement.id },
+      userIds,
+    });
   }
 
   /** Read endpoints: the homeroom teacher or an ACTIVE member only. */

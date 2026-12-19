@@ -3,10 +3,16 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { ClassRole, Prisma } from '../../generated/prisma/client';
+import {
+  ClassRole,
+  NotificationType,
+  Prisma,
+} from '../../generated/prisma/client';
 import { paginate } from '../common/helpers/paginate.helper';
+import { PushSenderService } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreatePollDto } from './dto/create-poll.dto';
 import { QueryPollDto } from './dto/query-poll.dto';
@@ -158,9 +164,19 @@ function toPollResults(row: PollResultsRow, viewerId: string) {
 
 @Injectable()
 export class PollsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(PollsService.name);
 
-  /** F-POLL-1: the homeroom teacher or an active KETUA creates a poll. */
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly push: PushSenderService,
+  ) {}
+
+  /**
+   * F-POLL-1: the homeroom teacher or an active KETUA creates a poll.
+   * POLL_NEW goes to every active member except the creator when the creator is
+   * a member (the homeroom teacher is never a member). The push is queued
+   * without blocking or failing the create response.
+   */
   async create(classId: string, userId: string, dto: CreatePollDto) {
     await this.assertCanManage(classId, userId);
 
@@ -190,6 +206,8 @@ export class PollsService {
       },
       select: pollResultsSelect,
     });
+
+    this.notifyNewPoll(classId, userId, poll);
     return toPollResults(poll, userId);
   }
 
@@ -372,6 +390,43 @@ export class PollsService {
     ) {
       throw new ForbiddenException(forbiddenMessage);
     }
+  }
+
+  /**
+   * F-POLL-1: notifies every active member except the creator when the creator
+   * is a member, without blocking or failing the create response.
+   */
+  private notifyNewPoll(
+    classId: string,
+    creatorId: string,
+    poll: { id: string; question: string },
+  ): void {
+    void this.pushNewPoll(classId, creatorId, poll).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Failed to queue POLL_NEW push: ${reason}`);
+    });
+  }
+
+  private async pushNewPoll(
+    classId: string,
+    creatorId: string,
+    poll: { id: string; question: string },
+  ): Promise<void> {
+    const members = await this.prisma.classMember.findMany({
+      where: { classId, isActive: true, userId: { not: creatorId } },
+      select: { userId: true },
+    });
+    const userIds = [...new Set(members.map((member) => member.userId))];
+    if (userIds.length === 0) return;
+    await this.push.send({
+      type: NotificationType.POLL_NEW,
+      refId: poll.id,
+      classId,
+      title: 'New poll',
+      body: poll.question,
+      data: { classId, refId: poll.id },
+      userIds,
+    });
   }
 
   /** The homeroom teacher or an active KETUA may create a poll. */

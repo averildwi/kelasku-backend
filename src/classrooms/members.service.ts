@@ -2,10 +2,18 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { ClassRole, MemberStatus, Prisma } from '../../generated/prisma/client';
+import {
+  ClassRole,
+  MemberStatus,
+  NotificationType,
+  Prisma,
+} from '../../generated/prisma/client';
 import { paginate } from '../common/helpers/paginate.helper';
+import { PushSenderService } from '../common/notifications/push-sender.service';
+import type { PushMessage } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssignRoleDto } from './dto/assign-role.dto';
 import { JoinClassroomDto } from './dto/join-classroom.dto';
@@ -47,7 +55,12 @@ export function toMemberResponse(row: MemberRow) {
 
 @Injectable()
 export class MembersService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(MembersService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly push: PushSenderService,
+  ) {}
 
   /**
    * BR-2/BR-3/BR-4/BR-12: a student joins at most one class by code. The
@@ -153,8 +166,12 @@ export class MembersService {
     homeroomTeacherId: string,
     dto: KickMemberDto,
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await this.assertHomeroomTeacher(tx, classId, homeroomTeacherId);
+    const { userId, className } = await this.prisma.$transaction(async (tx) => {
+      const classroom = await this.assertHomeroomTeacher(
+        tx,
+        classId,
+        homeroomTeacherId,
+      );
       await this.lockClassroom(tx, classId);
 
       const member = await tx.classMember.findFirst({
@@ -179,7 +196,21 @@ export class MembersService {
         },
         select: { id: true },
       });
-      await tx.picketMember.deleteMany({ where: { memberId: member.id } });
+      await tx.picketMember.deleteMany({
+        where: { memberId: member.id },
+      });
+      return { userId: member.userId, className: classroom.name };
+    });
+
+    const reason = dto.reason ? `: ${dto.reason}` : '';
+    this.queuePush({
+      type: NotificationType.KICKED,
+      refId: memberId,
+      classId,
+      title: 'Removed from class',
+      body: `You were removed from ${className}${reason}`,
+      data: { classId, refId: memberId },
+      userIds: [userId],
     });
   }
 
@@ -245,17 +276,21 @@ export class MembersService {
     homeroomTeacherId: string,
     dto: AssignRoleDto,
   ) {
-    return this.prisma.$transaction(async (tx) => {
-      await this.assertHomeroomTeacher(tx, classId, homeroomTeacherId);
+    const { member, className } = await this.prisma.$transaction(async (tx) => {
+      const classroom = await this.assertHomeroomTeacher(
+        tx,
+        classId,
+        homeroomTeacherId,
+      );
       await this.lockClassroom(tx, classId);
 
-      const member = await tx.classMember.findFirst({
+      const current = await tx.classMember.findFirst({
         where: { id: memberId, classId },
         select: { id: true, userId: true, isActive: true },
       });
-      if (!member) throw new NotFoundException('Member not found');
-      await this.lockUser(tx, member.userId);
-      if (!member.isActive) {
+      if (!current) throw new NotFoundException('Member not found');
+      await this.lockUser(tx, current.userId);
+      if (!current.isActive) {
         throw new ForbiddenException(
           'Only an active member can hold an office',
         );
@@ -267,19 +302,36 @@ export class MembersService {
             classId,
             role: dto.classRole,
             isActive: true,
-            NOT: { id: member.id },
+            NOT: { id: current.id },
           },
           data: { role: ClassRole.MEMBER },
         });
       }
 
       const updated = await tx.classMember.update({
-        where: { id: member.id },
+        where: { id: current.id },
         data: { role: dto.classRole },
         select: memberSelect,
       });
-      return toMemberResponse(updated);
+      return { member: toMemberResponse(updated), className: classroom.name };
     });
+
+    if (dto.classRole !== ClassRole.MEMBER) {
+      const office =
+        dto.classRole === ClassRole.KETUA
+          ? 'class president'
+          : 'class treasurer';
+      this.queuePush({
+        type: NotificationType.ROLE_ASSIGNED,
+        refId: member.id,
+        classId,
+        title: 'Class role assigned',
+        body: `You are now ${office} of ${className}`,
+        data: { classId, refId: member.id },
+        userIds: [member.userId],
+      });
+    }
+    return member;
   }
 
   /** F-CLASS-6: the roster (ACTIVE only); homeroom teacher or an active member. */
@@ -323,6 +375,14 @@ export class MembersService {
       this.prisma.classMember.count({ where: scoped }),
     ]);
     return paginate(rows.map(toMemberResponse), total, page, limit);
+  }
+
+  /** Fire-and-forget: push failures are logged and never reach the caller. */
+  private queuePush(message: PushMessage): void {
+    void this.push.send(message).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Failed to queue ${message.type} push: ${reason}`);
+    });
   }
 
   /** BR-5: only the homeroom teacher of *this* class may manage its members. */

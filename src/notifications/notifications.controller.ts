@@ -46,6 +46,18 @@ export class NotificationsController {
     return this.notificationsService.unreadCount(userId);
   }
 
+  @Get(':notificationId')
+  @ApiOperation({
+    summary: '[AUTH] Get one notification',
+    description: 'Only its recipient can read it (checked in the service).',
+  })
+  findOne(
+    @CurrentUser('id') userId: string,
+    @Param('notificationId', ParseUUIDPipe) notificationId: string,
+  ) {
+    return this.notificationsService.findOne(userId, notificationId);
+  }
+
   @Post('read-all')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '[AUTH] Mark all my notifications as read' })

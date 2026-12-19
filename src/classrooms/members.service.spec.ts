@@ -1,14 +1,19 @@
 import {
   ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { NotificationType } from '../../generated/prisma/client';
+import { PushSenderService } from '../common/notifications/push-sender.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { QueryMemberDto } from './dto/query-member.dto';
 import { memberSelect, MembersService } from './members.service';
 
 type Mock = jest.Mock;
+
+const flushAsync = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function classroomRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -37,6 +42,7 @@ function memberRow(overrides: Record<string, unknown> = {}) {
 
 describe('MembersService', () => {
   let service: MembersService;
+  let push: { send: Mock };
   let db: {
     classroom: { findUnique: Mock };
     classMember: {
@@ -79,11 +85,21 @@ describe('MembersService', () => {
       ),
     };
 
+    push = { send: jest.fn().mockResolvedValue(undefined) };
+
     const moduleRef = await Test.createTestingModule({
-      providers: [MembersService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        MembersService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: PushSenderService, useValue: push },
+      ],
     }).compile();
 
     service = moduleRef.get(MembersService);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe('MembersService.join', () => {
@@ -275,6 +291,48 @@ describe('MembersService', () => {
       expect(db.picketMember.deleteMany).toHaveBeenCalledWith({
         where: { memberId: 'm1' },
       });
+      await flushAsync();
+      expect(push.send).toHaveBeenCalledTimes(1);
+      expect(push.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: NotificationType.KICKED,
+          refId: 'm1',
+          classId: 'c1',
+          data: { classId: 'c1', refId: 'm1' },
+          userIds: ['u2'],
+        }),
+      );
+    });
+
+    it('still completes the kick when the push fails', async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      db.classroom.findUnique.mockResolvedValue(classroomRow());
+      db.classMember.findFirst.mockResolvedValue({
+        id: 'm1',
+        userId: 'u2',
+        isActive: true,
+      });
+      push.send.mockRejectedValueOnce(new Error('push down'));
+
+      await expect(
+        service.kick('c1', 'm1', 'w1', { reason: 'Disruptive' }),
+      ).resolves.toBeUndefined();
+      await flushAsync();
+      expect(errorSpy).toHaveBeenCalled();
+    });
+
+    it('does not push when the caller is not the homeroom teacher or the member is inactive', async () => {
+      db.classroom.findUnique.mockResolvedValue(
+        classroomRow({ homeroomTeacherId: 'someone' }),
+      );
+
+      await expect(service.kick('c1', 'm1', 'w1', {})).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      await flushAsync();
+      expect(push.send).not.toHaveBeenCalled();
     });
 
     it('throws ForbiddenException for a non-homeroom teacher and writes nothing (BR-5)', async () => {
@@ -449,6 +507,77 @@ describe('MembersService', () => {
         select: memberSelect,
       });
       expect(result).toMatchObject({ id: 'm1', classRole: 'KETUA' });
+      await flushAsync();
+      expect(push.send).toHaveBeenCalledTimes(1);
+      expect(push.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: NotificationType.ROLE_ASSIGNED,
+          refId: 'm1',
+          classId: 'c1',
+          data: { classId: 'c1', refId: 'm1' },
+          userIds: ['u2'],
+        }),
+      );
+    });
+
+    it('notifies the member when assigned BENDAHARA', async () => {
+      db.classroom.findUnique.mockResolvedValue(classroomRow());
+      db.classMember.findFirst.mockResolvedValue({
+        id: 'm1',
+        userId: 'u2',
+        isActive: true,
+      });
+      db.classMember.update.mockResolvedValue(memberRow({ role: 'BENDAHARA' }));
+
+      await service.assignRole('c1', 'm1', 'w1', {
+        classRole: 'BENDAHARA',
+      });
+      await flushAsync();
+
+      expect(push.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: NotificationType.ROLE_ASSIGNED,
+          refId: 'm1',
+          classId: 'c1',
+          data: { classId: 'c1', refId: 'm1' },
+          userIds: ['u2'],
+        }),
+      );
+    });
+
+    it('does not notify when demoting a member to MEMBER', async () => {
+      db.classroom.findUnique.mockResolvedValue(classroomRow());
+      db.classMember.findFirst.mockResolvedValue({
+        id: 'm1',
+        userId: 'u2',
+        isActive: true,
+      });
+      db.classMember.update.mockResolvedValue(memberRow());
+
+      await service.assignRole('c1', 'm1', 'w1', { classRole: 'MEMBER' });
+      await flushAsync();
+
+      expect(push.send).not.toHaveBeenCalled();
+    });
+
+    it('still completes the role change when the push fails', async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      db.classroom.findUnique.mockResolvedValue(classroomRow());
+      db.classMember.findFirst.mockResolvedValue({
+        id: 'm1',
+        userId: 'u2',
+        isActive: true,
+      });
+      db.classMember.update.mockResolvedValue(memberRow({ role: 'KETUA' }));
+      push.send.mockRejectedValueOnce(new Error('push down'));
+
+      await expect(
+        service.assignRole('c1', 'm1', 'w1', { classRole: 'KETUA' }),
+      ).resolves.toMatchObject({ id: 'm1', classRole: 'KETUA' });
+      await flushAsync();
+      expect(errorSpy).toHaveBeenCalled();
     });
 
     it('does not demote anyone when assigning MEMBER', async () => {

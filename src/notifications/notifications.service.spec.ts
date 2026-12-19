@@ -89,6 +89,37 @@ describe('NotificationsService', () => {
     });
   });
 
+  describe('NotificationsService.findOne', () => {
+    it('returns a notification owned by the caller', async () => {
+      const row = {
+        id: 'n1',
+        classId: 'c1',
+        type: 'ANNOUNCEMENT_NEW',
+        title: 'New announcement',
+        body: 'Meeting moved',
+        data: { classId: 'c1', refId: 'a1' },
+        readAt: null,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      };
+      prisma.notification.findFirst.mockResolvedValue(row);
+
+      await expect(service.findOne('user-1', 'n1')).resolves.toEqual(row);
+      expect(prisma.notification.findFirst).toHaveBeenCalledWith({
+        where: { id: 'n1', userId: 'user-1' },
+        select: notificationSelect,
+      });
+    });
+
+    it('throws NotFoundException when the notification belongs to someone else and writes nothing', async () => {
+      prisma.notification.findFirst.mockResolvedValue(null);
+
+      await expect(service.findOne('user-1', 'n9')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(prisma.notification.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('NotificationsService.unreadCount', () => {
     it('counts only the caller unread notifications', async () => {
       prisma.notification.count.mockResolvedValue(3);
