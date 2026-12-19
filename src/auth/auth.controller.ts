@@ -119,7 +119,11 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: '[AUTH] Log out on every device' })
+  @ApiOperation({
+    summary: '[AUTH] Log out on every device',
+    description:
+      'Bumps tokenVersion and removes all registered FCM device tokens.',
+  })
   async logoutAll(@CurrentUser('id') userId: string) {
     await this.authService.logoutAll(userId);
     return new MessageResponse(null, 'Logged out on every device');
