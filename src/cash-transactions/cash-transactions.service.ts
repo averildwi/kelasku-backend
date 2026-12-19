@@ -199,6 +199,17 @@ export class CashTransactionsService {
     return paginate(rows, total, page, limit);
   }
 
+  /** F-CASH-1: one transaction of this class, including voided rows. */
+  async findOne(classId: string, transactionId: string, userId: string) {
+    await this.assertClassAccess(classId, userId);
+    const transaction = await this.prisma.cashTransaction.findFirst({
+      where: { id: transactionId, classId },
+      select: cashTransactionSelect,
+    });
+    if (!transaction) throw new NotFoundException(TRANSACTION_NOT_FOUND);
+    return transaction;
+  }
+
   /** F-CASH-1/BR-15: the treasurer records a movement, optionally with proof. */
   async create(
     classId: string,

@@ -84,6 +84,20 @@ export class CashTransactionsController {
     return new Paginated(result.data, result.meta);
   }
 
+  @Get('transactions/:transactionId')
+  @ApiOperation({
+    summary: '[WALI_KELAS/MURID] Get a cash transaction',
+    description:
+      'Includes void metadata and proofUrl. Allowed for the homeroom teacher or an ACTIVE member (checked in the service).',
+  })
+  findOne(
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @Param('transactionId', ParseUUIDPipe) transactionId: string,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.cashTransactionsService.findOne(classId, transactionId, userId);
+  }
+
   @Post('transactions')
   @Throttle(RECORD_THROTTLE)
   @UseInterceptors(FileInterceptor('proof'))
