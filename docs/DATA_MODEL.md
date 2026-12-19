@@ -457,7 +457,7 @@ model Notification {
   type      NotificationType
   title     String
   body      String
-  data      Json? // { classId, refId } for deep links
+  data      Json? // { classId, refId } deep-link payload; PICKET_REMINDER also has groupId, dayOfWeek (contract in API_SPEC)
   readAt    DateTime?
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
@@ -471,7 +471,7 @@ model Notification {
 model NotificationLog {
   id       String           @id @default(uuid()) @db.Uuid
   type     NotificationType
-  refId    String // announcement / poll / due / picket-group id
+  refId    String // announcement / poll / cash-due / picket-group / class-member id (per NotificationType, see API_SPEC)
   userId   String           @db.Uuid
   sentDate DateTime         @db.Date // day bucket, Asia/Jakarta
   createdAt DateTime        @default(now())

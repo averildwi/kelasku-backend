@@ -101,12 +101,13 @@ Goal: users can recover and change passwords without revealing account existence
 ### F-AUTH-4 — Profile & session — MVP
 Goal: users see who they are and can end all sessions.
 - `GET /auth/me` returns profile + class context (`activeClass` for students, `classes` for teachers, `needsOnboarding` flag).
-- `POST /auth/logout-all` bumps `tokenVersion` → every token dies.
-- Users can update their own profile (name, avatar).
+- `POST /auth/logout-all` bumps `tokenVersion` → every token dies, and removes the user's registered device tokens so logged-out devices stop receiving pushes.
+- Users can update their own profile (name, avatar) and upload an avatar image (jpg/png/webp, at most 5 MB).
 
 ### F-CLASS-1 — Create classroom with unique join code — MVP (actor: WALI_KELAS)
 Goal: the teacher creates a class and gets a shareable code.
 - **Given** a verified teacher, **when** creating a class with `name` (+ optional school/year/quota), **then** the class exists with an auto-generated unique 6-char code, the creator is recorded as `homeroomTeacherId`, and the response contains the code.
+- **Given** the homeroom teacher, **when** they reopen the class code, **then** they can read the current code again (members never see it).
 - **Given** a teacher with ≥ 1 class, **when** creating another, **then** it succeeds (teachers may hold several classes).
 
 ### F-CLASS-2 — Join classroom via code — MVP (actor: MURID)
