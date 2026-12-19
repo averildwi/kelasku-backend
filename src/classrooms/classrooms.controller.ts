@@ -72,6 +72,21 @@ export class ClassroomsController {
     return this.classroomsService.findOne(classId, userId);
   }
 
+  @Get(':classId/code')
+  @Roles('WALI_KELAS')
+  @ApiOperation({
+    summary: '[WALI_KELAS] Get the class join code',
+    description:
+      'Only the homeroom teacher of this class can read it again (checked in the service).',
+  })
+  async getCode(
+    @Param('classId', ParseUUIDPipe) classId: string,
+    @CurrentUser('id') userId: string,
+  ) {
+    const result = await this.classroomsService.getCode(classId, userId);
+    return new MessageResponse(result, 'Class code retrieved');
+  }
+
   @Patch(':classId')
   @Roles('WALI_KELAS')
   @ApiOperation({

@@ -143,6 +143,25 @@ export class ClassroomsService {
     );
   }
 
+  /**
+   * F-CLASS-1/BR-6: the homeroom teacher can read the current join code again.
+   * Members never see it (the controller restricts this to WALI_KELAS and the
+   * service checks homeroom ownership).
+   */
+  async getCode(classId: string, userId: string) {
+    const classroom = await this.prisma.classroom.findUnique({
+      where: { id: classId },
+      select: { code: true, homeroomTeacherId: true },
+    });
+    if (!classroom) throw new NotFoundException('Classroom not found');
+    if (classroom.homeroomTeacherId !== userId) {
+      throw new ForbiddenException(
+        'Only the homeroom teacher can view the class code',
+      );
+    }
+    return { code: classroom.code };
+  }
+
   /** BR-5: only the homeroom teacher of *this* class may manage it. */
   private async assertHomeroomTeacher(
     classId: string,
